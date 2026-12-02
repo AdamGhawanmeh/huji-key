@@ -455,3 +455,12 @@ html[dir="rtl"] .switch-input:checked::after {
   background: #fef3c7;
   border-color: #fcd34d;
 }
+
+.perm-card {
+  border-color: var(--warn);
+}
+
+.perm-card .btn-primary {
+  margin-top: 8px;
+  width: 100%;
+}

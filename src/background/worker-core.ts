@@ -14,8 +14,10 @@ import type {
   SiteKey
 } from '../core/types';
 import { ext } from '../shared/browser';
+import { HOST_PERMISSION_MISSING, hasHostPermissions } from '../shared/permissions';
 import {
   getKeepAliveStates,
+  getLoginGuard,
   getSettings,
   getStoredCredentials,
   getUnlockedCredentials,
@@ -26,6 +28,28 @@ import {
 } from '../shared/storage';
 
 export const KEEPALIVE_ALARM_NAME = 'huji-moodle-keepalive';
+export const IDP_LOGIN_TAB_PATTERN = 'https://idp.cc.huji.ac.il/simplesaml/module.php/hujicc/login*';
+
+/**
+ * Content scripts cannot read storage.session (Chrome needs setAccessLevel, Firefox
+ * does not support it at all), so the worker pushes unlock events to open IdP tabs.
+ */
+async function notifyIdpTabsUnlocked(): Promise<void> {
+  try {
+    const tabs = await ext.tabs.query({ url: IDP_LOGIN_TAB_PATTERN });
+    await Promise.all(
+      tabs.map((tab) =>
+        tab.id === undefined
+          ? undefined
+          : Promise.resolve(ext.tabs.sendMessage(tab.id, { type: 'CREDENTIALS_UNLOCKED' })).catch(
+              () => undefined
+            )
+      )
+    );
+  } catch {
+    // Best effort: the user can still reload the login page.
+  }
+}
 
 function formatErrorMessage(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message || err.name || fallback : fallback;
@@ -59,6 +83,14 @@ export async function pingMoodleSite(
 ): Promise<KeepAliveSiteState> {
   const origin = SITE_ORIGINS[site];
   const current = (await getKeepAliveStates())[site];
+
+  if (!(await hasHostPermissions([`${origin}/*`]))) {
+    const next = await updateKeepAliveSiteState(site, {
+      status: 'error',
+      lastError: HOST_PERMISSION_MISSING
+    });
+    return next[site];
+  }
 
   try {
     if (current.sesskey) {
@@ -195,6 +227,7 @@ export async function handleRuntimeMessage(msg: RuntimeMessage): Promise<Runtime
         }
         const decrypted = await decryptCredentials(stored, msg.passphrase);
         await setUnlockedCredentials(decrypted);
+        await notifyIdpTabsUnlocked();
         return { ok: true, data: { status: 'ready', credentials: decrypted } };
       }
       case 'LOCK_CREDENTIALS': {
@@ -243,6 +276,13 @@ export async function handleRuntimeMessage(msg: RuntimeMessage): Promise<Runtime
       }
       case 'RESET_LOGIN_GUARD': {
         await setLoginGuard(resetAutoSubmitGuard());
+        return { ok: true, data: true };
+      }
+      case 'GET_LOGIN_GUARD': {
+        return { ok: true, data: await getLoginGuard() };
+      }
+      case 'SET_LOGIN_GUARD': {
+        await setLoginGuard(msg.guard);
         return { ok: true, data: true };
       }
       case 'UPDATE_KEEPALIVE_ALARM': {

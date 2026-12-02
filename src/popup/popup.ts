@@ -11,6 +11,11 @@ import type {
 } from '../core/types';
 import { ext, safeSendMessage } from '../shared/browser';
 import {
+  HOST_PERMISSION_MISSING,
+  hasHostPermissions,
+  requestHostPermissions
+} from '../shared/permissions';
+import {
   DEFAULT_SETTINGS,
   getKeepAliveStates,
   getSettings,
@@ -63,7 +68,10 @@ function renderSiteStatus(targetId: string, state: KeepAliveSiteState): void {
     error: 'statusError',
     never: 'statusNever'
   };
-  let text = t(currentLang, statusMap[state.status]);
+  let text =
+    state.status === 'error' && state.lastError === HOST_PERMISSION_MISSING
+      ? t(currentLang, 'statusNoPermission')
+      : t(currentLang, statusMap[state.status]);
   if (state.status === 'ok' && state.lastPingAt) {
     text = `${text} · ${t(currentLang, 'lastRefreshed', { time: formatAge(state.lastPingAt) })}`;
   }
@@ -135,6 +143,8 @@ async function refreshAll(): Promise<void> {
     sw.setAttribute('aria-checked', sw.checked ? 'true' : 'false');
   }
 
+  el('view-permissions').hidden = await hasHostPermissions();
+
   const states = await getKeepAliveStates();
   renderSiteStatus('status-moodle', states.moodle);
   renderSiteStatus('status-cs', states.csMoodle);
@@ -175,7 +185,16 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  el('open-options-btn').addEventListener('click', () => ext.runtime.openOptionsPage());
+  el('btn-grant-perms').addEventListener('click', () => {
+    // Must be the first call in the gesture handler or Firefox drops the prompt.
+    void requestHostPermissions().then(async (granted) => {
+      if (!granted) return;
+      await safeSendMessage({ type: 'PING_KEEPALIVE_NOW' });
+      await refreshAll();
+    });
+  });
+
+    el('open-options-btn').addEventListener('click', () => ext.runtime.openOptionsPage());
   el('btn-setup').addEventListener('click', () => ext.runtime.openOptionsPage());
 
   el('btn-capture-gauth').addEventListener('click', async () => {

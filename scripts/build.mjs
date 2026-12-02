@@ -19,6 +19,7 @@ const BASE_MANIFEST = {
     '128': 'icons/icon-128.png'
   },
   permissions: ['storage', 'alarms'],
+  // Keep in sync with REQUIRED_HOST_ORIGINS in src/shared/permissions.ts.
   host_permissions: [
     'https://idp.cc.huji.ac.il/*',
     'https://gauth.huji.ac.il/*',
@@ -79,6 +80,10 @@ function createManifest(target) {
         data_collection_permissions: {
           required: ['none']
         }
+      },
+      // data_collection_permissions is only understood by Firefox for Android 142+.
+      gecko_android: {
+        strict_min_version: '142.0'
       }
     }
   };

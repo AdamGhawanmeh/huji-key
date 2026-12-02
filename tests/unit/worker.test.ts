@@ -150,6 +150,63 @@ describe('background worker core', () => {
     expect(relocked).toEqual({ ok: true, data: { status: 'locked' } });
   });
 
+  it('broadcasts CREDENTIALS_UNLOCKED to open IdP login tabs after unlocking', async () => {
+    await setStoredCredentials(await encryptCredentials(CREDS, 'secret-123'));
+    tabsQuery.mockResolvedValueOnce([{ id: 5 }, {}, { id: 9 }]);
+    tabsSendMessage.mockRejectedValueOnce(new Error('Receiving end does not exist'));
+
+    const res = await handleRuntimeMessage({ type: 'UNLOCK_CREDENTIALS', passphrase: 'secret-123' });
+    expect(res.ok).toBe(true);
+    expect(tabsQuery).toHaveBeenCalledWith({
+      url: 'https://idp.cc.huji.ac.il/simplesaml/module.php/hujicc/login*'
+    });
+    expect(tabsSendMessage).toHaveBeenCalledTimes(2);
+    expect(tabsSendMessage).toHaveBeenCalledWith(5, { type: 'CREDENTIALS_UNLOCKED' });
+    expect(tabsSendMessage).toHaveBeenCalledWith(9, { type: 'CREDENTIALS_UNLOCKED' });
+
+    // A failing tab query must not break unlocking
+    await handleRuntimeMessage({ type: 'LOCK_CREDENTIALS' });
+    tabsQuery.mockRejectedValueOnce(new Error('tabs unavailable'));
+    expect(
+      (await handleRuntimeMessage({ type: 'UNLOCK_CREDENTIALS', passphrase: 'secret-123' })).ok
+    ).toBe(true);
+  });
+
+  it('serves and stores the login loop guard for content scripts', async () => {
+    expect(await handleRuntimeMessage({ type: 'GET_LOGIN_GUARD' })).toEqual({
+      ok: true,
+      data: { attempts: [], pausedUntilErrorCleared: false }
+    });
+    const guard = {
+      attempts: [{ timestamp: 1, authStateKey: 'abc' }],
+      pausedUntilErrorCleared: true
+    };
+    expect(await handleRuntimeMessage({ type: 'SET_LOGIN_GUARD', guard })).toEqual({
+      ok: true,
+      data: true
+    });
+    expect(await getLoginGuard()).toEqual(guard);
+    expect(await handleRuntimeMessage({ type: 'GET_LOGIN_GUARD' })).toEqual({ ok: true, data: guard });
+  });
+
+  it('skips keep-alive fetches and reports host_permission_missing when site access is revoked', async () => {
+    const contains = vi.fn(async ({ origins }: { origins: string[] }) =>
+      !origins.includes('https://moodle.huji.ac.il/*')
+    );
+    (globalThis as unknown as { chrome: { permissions: unknown } }).chrome.permissions = {
+      contains
+    };
+    const fetchMock = vi.fn(async () => new Response('', { status: 200 }));
+
+    const state = await pingMoodleSite('moodle', fetchMock as unknown as typeof fetch);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(state).toMatchObject({ status: 'error', lastError: 'host_permission_missing' });
+    expect(contains).toHaveBeenCalledWith({ origins: ['https://moodle.huji.ac.il/*'] });
+
+    await pingMoodleSite('csMoodle', fetchMock as unknown as typeof fetch);
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
   it('handles unconfigured, plaintext, and wrong-passphrase credential states', async () => {
     expect(await handleRuntimeMessage({ type: 'GET_CREDENTIALS_STATUS' })).toEqual({
       ok: true,

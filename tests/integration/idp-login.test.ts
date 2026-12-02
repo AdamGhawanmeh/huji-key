@@ -35,6 +35,17 @@ describe('HUJI IdP auto-login DOM integration', () => {
   const originalDocument = globalThis.document;
   let sendMessageMock: ReturnType<typeof vi.fn>;
   let localStorageMock: ReturnType<typeof makeMemoryStorage>;
+  let loginGuardStore: unknown;
+  let runtimeMessageListeners: Array<(msg: unknown) => unknown>;
+  const READY_CREDS = {
+    id9: '000000018',
+    pin4: '0429',
+    totpSecret: 'JBSWY3DPEHPK3PXP',
+    issuer: 'HUJI',
+    digits: 6,
+    period: 30,
+    algorithm: 'SHA-1'
+  };
 
   afterEach(() => {
     vi.useRealTimers();
@@ -46,27 +57,48 @@ describe('HUJI IdP auto-login DOM integration', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(1_700_000_010_000);
     localStorageMock = makeMemoryStorage();
-    const session = makeMemoryStorage();
-    sendMessageMock = vi.fn(async () => ({
-      ok: true,
-      data: {
-        status: 'ready',
-        credentials: {
-          id9: '000000018',
-          pin4: '0429',
-          totpSecret: 'JBSWY3DPEHPK3PXP',
-          issuer: 'HUJI',
-          digits: 6,
-          period: 30,
-          algorithm: 'SHA-1'
-        }
+    loginGuardStore = undefined;
+    // Real browsers deny storage.session to content scripts (Firefox has no
+    // setAccessLevel), so any direct access from the content script must fail.
+    const deniedSession = {
+      get: async () => {
+        throw new Error('Access to storage is not allowed from this context.');
+      },
+      set: async () => {
+        throw new Error('Access to storage is not allowed from this context.');
       }
-    }));
+    };
+    sendMessageMock = vi.fn(async (msg: { type: string; guard?: unknown }) => {
+      switch (msg.type) {
+        case 'GET_CREDENTIALS_STATUS':
+          return { ok: true, data: { status: 'ready', credentials: READY_CREDS } };
+        case 'GET_LOGIN_GUARD':
+          return {
+            ok: true,
+            data: loginGuardStore ?? { attempts: [], pausedUntilErrorCleared: false }
+          };
+        case 'SET_LOGIN_GUARD':
+          loginGuardStore = msg.guard;
+          return { ok: true, data: true };
+        default:
+          return { ok: true, data: true };
+      }
+    });
+    runtimeMessageListeners = [];
     (globalThis as unknown as { chrome: unknown }).chrome = {
-      storage: { local: localStorageMock, session, onChanged: { addListener: () => {} } },
+      storage: {
+        local: localStorageMock,
+        session: deniedSession,
+        onChanged: { addListener: () => {} }
+      },
       runtime: {
         sendMessage: sendMessageMock,
-        openOptionsPage: vi.fn()
+        openOptionsPage: vi.fn(),
+        onMessage: {
+          addListener: (fn: (msg: unknown) => unknown) => {
+            runtimeMessageListeners.push(fn);
+          }
+        }
       }
     };
   });
@@ -158,7 +190,7 @@ describe('HUJI IdP auto-login DOM integration', () => {
     expect(doc.getElementById('huji-key-pill')?.textContent).toMatch(/Not configured/i);
   });
 
-  it('re-runs auto-login when session unlockedCredentials changes in storage', async () => {
+  it('re-runs auto-login when the worker broadcasts CREDENTIALS_UNLOCKED', async () => {
     const dom = new JSDOM(FIXTURE, {
       url: 'https://idp.cc.huji.ac.il/simplesaml/module.php/hujicc/login?AuthState=_unlock1%3Afoo'
     });
@@ -170,36 +202,7 @@ describe('HUJI IdP auto-login DOM integration', () => {
       clicked();
     });
 
-    const listeners: Array<
-      (changes: Record<string, { newValue?: unknown }>, areaName: string) => void
-    > = [];
-    sendMessageMock
-      .mockResolvedValueOnce({ ok: true, data: { status: 'locked' } })
-      .mockResolvedValueOnce({
-        ok: true,
-        data: {
-          status: 'ready',
-          credentials: {
-            id9: '000000018',
-            pin4: '0429',
-            totpSecret: 'JBSWY3DPEHPK3PXP',
-            issuer: 'HUJI',
-            digits: 6,
-            period: 30,
-            algorithm: 'SHA-1'
-          }
-        }
-      });
-
-    const chromeMock = (globalThis as unknown as { chrome: { storage: Record<string, unknown> } })
-      .chrome;
-    chromeMock.storage.onChanged = {
-      addListener: (
-        fn: (changes: Record<string, { newValue?: unknown }>, areaName: string) => void
-      ) => {
-        listeners.push(fn);
-      }
-    };
+    sendMessageMock.mockResolvedValueOnce({ ok: true, data: { status: 'locked' } });
 
     try {
       globalThis.document = doc;
@@ -209,9 +212,13 @@ describe('HUJI IdP auto-login DOM integration', () => {
       await vi.waitFor(() => {
         expect(doc.getElementById('huji-key-pill')?.textContent).toMatch(/Locked/i);
       });
-      expect(listeners).toHaveLength(1);
+      expect(runtimeMessageListeners).toHaveLength(1);
 
-      listeners[0]?.({ unlockedCredentials: { newValue: { id9: '000000018' } } }, 'session');
+      // Unrelated messages are ignored and do not keep the channel open
+      expect(runtimeMessageListeners[0]?.({ type: 'SOMETHING_ELSE' })).toBe(false);
+      expect(clicked).not.toHaveBeenCalled();
+
+      runtimeMessageListeners[0]?.({ type: 'CREDENTIALS_UNLOCKED' });
       await vi.waitFor(() => {
         expect(clicked).toHaveBeenCalledTimes(1);
       });
@@ -221,6 +228,47 @@ describe('HUJI IdP auto-login DOM integration', () => {
     } finally {
       globalThis.document = origDocument;
     }
+  });
+
+  it('records auto-submit attempts through the worker and never submits when the guard is unreachable', async () => {
+    const dom = new JSDOM(FIXTURE, {
+      url: 'https://idp.cc.huji.ac.il/simplesaml/module.php/hujicc/login?AuthState=_guard1%3Afoo'
+    });
+    const doc = dom.window.document;
+    const clicked = vi.fn();
+    doc.getElementById('hujicc-captcha-btn-otp')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      clicked();
+    });
+
+    await runIdpAutoLogin(doc, { nowMs: 1_700_000_010_000, recaptchaWaitMs: 0 });
+    expect(clicked).toHaveBeenCalledTimes(1);
+    expect(sendMessageMock).toHaveBeenCalledWith({ type: 'GET_LOGIN_GUARD' });
+    expect(loginGuardStore).toMatchObject({
+      attempts: [{ authStateKey: expect.any(String), timestamp: 1_700_000_010_000 }]
+    });
+
+    // Worker can't return the guard -> fill only, no submit
+    sendMessageMock.mockImplementation(async (msg: { type: string }) =>
+      msg.type === 'GET_LOGIN_GUARD'
+        ? undefined
+        : { ok: true, data: { status: 'ready', credentials: READY_CREDS } }
+    );
+    await runIdpAutoLogin(doc, { nowMs: 1_700_000_100_000, recaptchaWaitMs: 0 });
+    expect(clicked).toHaveBeenCalledTimes(1);
+    expect(doc.getElementById('huji-key-pill')?.textContent).toMatch(/Filled ID \+ OTP/i);
+
+    // Worker can't persist the attempt -> fill only, no submit
+    sendMessageMock.mockImplementation(async (msg: { type: string }) => {
+      if (msg.type === 'GET_LOGIN_GUARD') {
+        return { ok: true, data: { attempts: [], pausedUntilErrorCleared: false } };
+      }
+      if (msg.type === 'SET_LOGIN_GUARD') return { ok: false, error: 'internal_error' };
+      return { ok: true, data: { status: 'ready', credentials: READY_CREDS } };
+    });
+    await runIdpAutoLogin(doc, { nowMs: 1_700_000_200_000, recaptchaWaitMs: 0 });
+    expect(clicked).toHaveBeenCalledTimes(1);
+    expect(doc.getElementById('huji-key-pill')?.textContent).toMatch(/Filled ID \+ OTP/i);
   });
 
   it('renders Setup button on unconfigured pill that sends OPEN_OPTIONS and survives messaging/storage rejections', async () => {
@@ -305,10 +353,11 @@ describe('HUJI IdP auto-login DOM integration', () => {
     expect(retryBtn.disabled).toBe(true);
     retryBtn.click();
     await vi.waitFor(() => {
-      expect(sendMessageMock).toHaveBeenCalledTimes(4);
+      // 1 (locked) + 3 (status, get guard, set guard) + 2 (status, get guard) + 1 retry
+      expect(sendMessageMock).toHaveBeenCalledTimes(7);
     });
     await new Promise((r) => setTimeout(r, 10));
-    expect(sendMessageMock).toHaveBeenCalledTimes(4);
+    expect(sendMessageMock).toHaveBeenCalledTimes(7);
 
     resolveRetryMsg({ ok: true, data: { status: 'locked' } });
     await vi.waitFor(() => {

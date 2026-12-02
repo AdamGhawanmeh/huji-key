@@ -3,8 +3,11 @@ import { runIdpAutoLogin } from './idp-login-core';
 
 void runIdpAutoLogin(document).catch(() => {});
 
-ext.storage.onChanged?.addListener((changes, areaName) => {
-  if (areaName === 'session' && changes.unlockedCredentials?.newValue) {
+// storage.onChanged does not deliver 'session' changes to content scripts in
+// Firefox, so the background worker messages us after a successful unlock.
+ext.runtime.onMessage.addListener((msg: { type?: string }) => {
+  if (msg?.type === 'CREDENTIALS_UNLOCKED') {
     void runIdpAutoLogin(document).catch(() => {});
   }
+  return false;
 });

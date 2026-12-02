@@ -2,6 +2,7 @@ import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { REQUIRED_HOST_ORIGINS } from '../../src/shared/permissions';
 
 describe('Chrome and Firefox MV3 builds', () => {
   it('produces valid Chrome and Firefox manifests with existing files and minimal permissions', () => {
@@ -20,6 +21,8 @@ describe('Chrome and Firefox MV3 builds', () => {
         'https://moodle.huji.ac.il/*',
         'https://moodle2.cs.huji.ac.il/*'
       ]);
+      // Runtime permission checks must cover exactly what the manifest requests
+      expect(manifest.host_permissions).toEqual([...REQUIRED_HOST_ORIGINS]);
 
       for (const iconPath of Object.values(manifest.icons) as string[]) {
         expect(fs.existsSync(path.join(dir, iconPath))).toBe(true);
@@ -37,12 +40,17 @@ describe('Chrome and Firefox MV3 builds', () => {
       if (target === 'chrome') {
         expect(manifest.background.service_worker).toBe('background/worker.js');
         expect(manifest.background.scripts).toBeUndefined();
+        expect(manifest.browser_specific_settings).toBeUndefined();
       } else {
         expect(manifest.background.scripts).toEqual(['background/worker.js']);
         expect(manifest.background.service_worker).toBeUndefined();
-        expect(manifest.browser_specific_settings.gecko.data_collection_permissions.required).toEqual([
-          'none'
-        ]);
+        const bss = manifest.browser_specific_settings;
+        expect(bss.gecko.id).toMatch(/^[\w.-]+@[\w.-]+$/);
+        expect(bss.gecko.strict_min_version).toBe('140.0');
+        expect(bss.gecko.data_collection_permissions.required).toEqual(['none']);
+        // data_collection_permissions needs Firefox for Android 142+ (web-ext lint warning otherwise)
+        expect(bss.gecko_android.strict_min_version).toBe('142.0');
+        expect(manifest.minimum_chrome_version).toBeUndefined();
       }
     }
   });

@@ -292,6 +292,58 @@ describe('Popup & Options UI accessibility and RTL/LTR', () => {
     });
   });
 
+  it('popup shows a site-access card when host permissions are missing and requests them from the click', async () => {
+    const html = fs.readFileSync(path.resolve('src/popup/popup.html'), 'utf8');
+    const dom = new JSDOM(html, { url: 'https://extension.local/popup.html' });
+    const doc = dom.window.document;
+
+    const { chromeMock, localData, sendMessage } = createChromeMock({
+      settings: { language: 'en' },
+      keepAliveStates: {
+        moodle: { status: 'error', lastPingAt: null, lastLoggedInAt: null, lastError: 'host_permission_missing' }
+      }
+    });
+    let granted = false;
+    const contains = vi.fn(async () => granted);
+    const request = vi.fn(async () => {
+      granted = true;
+      localData.keepAliveStates = {};
+      return true;
+    });
+    (chromeMock as unknown as { permissions: unknown }).permissions = { contains, request };
+
+    globalThis.document = doc;
+    globalThis.window = dom.window as unknown as Window & typeof globalThis;
+    (globalThis as { chrome?: unknown }).chrome = chromeMock;
+
+    vi.resetModules();
+    await import('../../src/popup/popup');
+    doc.dispatchEvent(new dom.window.Event('DOMContentLoaded'));
+
+    await vi.waitFor(() => {
+      expect(doc.getElementById('view-permissions')?.hidden).toBe(false);
+      expect(doc.getElementById('status-moodle')?.textContent).toBe('Site access not granted');
+    });
+    expect(doc.getElementById('btn-grant-perms')?.textContent).toBe('Grant site access');
+
+    doc.getElementById('btn-grant-perms')?.click();
+    // permissions.request must run synchronously inside the click handler (Firefox user-gesture rule)
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith({
+      origins: [
+        'https://idp.cc.huji.ac.il/*',
+        'https://gauth.huji.ac.il/*',
+        'https://moodle.huji.ac.il/*',
+        'https://moodle2.cs.huji.ac.il/*'
+      ]
+    });
+
+    await vi.waitFor(() => {
+      expect(sendMessage).toHaveBeenCalledWith({ type: 'PING_KEEPALIVE_NOW' });
+      expect(doc.getElementById('view-permissions')?.hidden).toBe(true);
+    });
+  });
+
   it('options page parses otpauth URI, validates and saves credentials, and confirms wipe via <dialog>', async () => {
     const html = fs.readFileSync(path.resolve('src/options/options.html'), 'utf8');
     const dom = new JSDOM(html, { url: 'https://extension.local/options.html' });

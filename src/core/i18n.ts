@@ -1,6 +1,10 @@
 import type { Language } from './types';
 
 const en = {
+  hostPermsTitle: 'Site access needed',
+  hostPermsDesc: 'HUJI Key needs access to the HUJI login, gauth, and Moodle sites to auto-fill and keep you signed in.',
+  hostPermsGrantBtn: 'Grant site access',
+  statusNoPermission: 'Site access not granted',
   appName: 'HUJI Key',
   appSubtitle: 'Local Auto-OTP & Moodle Keep-Alive',
   unofficialNotice: 'Unofficial student-built tool · 100% local on this device',
@@ -115,6 +119,10 @@ const en = {
 export type MessageKey = keyof typeof en;
 
 const he: Record<MessageKey, string> = {
+  hostPermsTitle: 'נדרשת גישה לאתרים',
+  hostPermsDesc: 'HUJI Key צריך גישה לאתרי ההתחברות, gauth ו-Moodle של האוניברסיטה כדי למלא אוטומטית ולשמור על החיבור.',
+  hostPermsGrantBtn: 'אישור גישה לאתרים',
+  statusNoPermission: 'לא ניתנה גישה לאתר',
   appName: 'HUJI Key',
   appSubtitle: 'הזנת OTP אוטומטית ושמירת חיבור למודל',
   unofficialNotice: 'כלי סטודנטיאלי לא רשמי · נשמר מקומית בלבד במכשיר שלך',
@@ -227,6 +235,10 @@ const he: Record<MessageKey, string> = {
 };
 
 const ar: Record<MessageKey, string> = {
+  hostPermsTitle: 'يلزم الوصول إلى المواقع',
+  hostPermsDesc: 'يحتاج HUJI Key إلى الوصول إلى مواقع تسجيل الدخول وgauth وMoodle الخاصة بالجامعة للتعبئة التلقائية وإبقائك متصلاً.',
+  hostPermsGrantBtn: 'منح الوصول إلى المواقع',
+  statusNoPermission: 'لم يُمنح الوصول إلى الموقع',
   appName: 'HUJI Key',
   appSubtitle: 'تعبئة OTP تلقائيًا وإبقاء جلسة مودل نشطة',
   unofficialNotice: 'أداة طلابية غير رسمية · محفوظة محليًا على جهازك فقط',

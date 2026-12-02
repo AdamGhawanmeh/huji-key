@@ -21,6 +21,10 @@ export const ext = {
   },
   get tabs() {
     return getApi().tabs;
+  },
+  /** May be undefined in stripped-down test environments. */
+  get permissions(): BrowserGlobal['permissions'] | undefined {
+    return getApi().permissions;
   }
 };
 

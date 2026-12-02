@@ -6,12 +6,30 @@ import {
   resetAutoSubmitGuard
 } from '../core/loop-guard';
 import { generateTotp, getTotpWindowInfo } from '../core/totp';
-import type { CredentialAvailability, Language, PlainCredentials } from '../core/types';
+import type {
+  CredentialAvailability,
+  Language,
+  LoginAttemptGuard,
+  PlainCredentials
+} from '../core/types';
 import { formatCombinedOtp } from '../core/validation';
 import { safeSendMessage } from '../shared/browser';
-import { getLoginGuard, getSettings, setLoginGuard } from '../shared/storage';
+import { getSettings } from '../shared/storage';
 
 let inFlight = false;
+
+// The loop guard lives in storage.session, which content scripts cannot access
+// in Firefox (no storage.session.setAccessLevel) or in Chrome by default, so it
+// is always read and written through the background worker.
+async function fetchLoginGuard(): Promise<LoginAttemptGuard | null> {
+  const res = await safeSendMessage<LoginAttemptGuard>({ type: 'GET_LOGIN_GUARD' });
+  return res?.ok ? res.data : null;
+}
+
+async function storeLoginGuard(guard: LoginAttemptGuard): Promise<boolean> {
+  const res = await safeSendMessage<boolean>({ type: 'SET_LOGIN_GUARD', guard });
+  return Boolean(res?.ok);
+}
 
 /** Returns true when the SimpleSAML IdP login page displays a non-empty error alert. */
 export function hasIdpPageError(doc: Document): boolean {
@@ -194,15 +212,10 @@ export async function runIdpAutoLogin(
     fillIdpForm(doc, creds.id9, formatCombinedOtp(creds.pin4, totp));
 
     const authStateKey = extractAuthStateKey(doc.location?.href ?? '');
-    const guard = opts.forceRetry ? resetAutoSubmitGuard() : await getLoginGuard();
-    const verdict = evaluateAutoSubmitGuard({
-      guard,
-      hasPageError: opts.forceRetry ? false : hasIdpPageError(doc),
-      authStateKey,
-      nowMs
-    });
+    const guard = opts.forceRetry ? resetAutoSubmitGuard() : await fetchLoginGuard();
 
-    if (!settings.autoSubmit) {
+    if (!settings.autoSubmit || !guard) {
+      // Without a readable loop guard we never auto-submit; fill only.
       renderStatusPill(
         doc,
         settings.language,
@@ -211,6 +224,13 @@ export async function runIdpAutoLogin(
       );
       return;
     }
+
+    const verdict = evaluateAutoSubmitGuard({
+      guard,
+      hasPageError: opts.forceRetry ? false : hasIdpPageError(doc),
+      authStateKey,
+      nowMs
+    });
 
     if (!verdict.allowed) {
       renderStatusPill(doc, settings.language, t(settings.language, 'idpBadgePaused'), 'warn', {
@@ -228,7 +248,16 @@ export async function runIdpAutoLogin(
       return;
     }
 
-    await setLoginGuard(recordAutoSubmitAttempt(guard, authStateKey, nowMs));
+    if (!(await storeLoginGuard(recordAutoSubmitAttempt(guard, authStateKey, nowMs)))) {
+      // Could not persist the attempt, so the loop guard can't protect us: fill only.
+      renderStatusPill(
+        doc,
+        settings.language,
+        t(settings.language, 'idpBadgeFilled', { seconds: win.secondsRemaining }),
+        'info'
+      );
+      return;
+    }
     renderStatusPill(doc, settings.language, t(settings.language, 'idpBadgeSubmitting'), 'info');
 
     const submitBtn = await waitForSubmitButtonReady(doc, opts.recaptchaWaitMs ?? 1500);

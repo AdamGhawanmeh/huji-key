@@ -80,6 +80,9 @@ export type RuntimeMessage =
   | { type: 'CAPTURE_OPEN_GAUTH' }
   | { type: 'EXTRACT_GAUTH_FROM_PAGE' }
   | { type: 'RESET_LOGIN_GUARD' }
+  | { type: 'GET_LOGIN_GUARD' }
+  | { type: 'SET_LOGIN_GUARD'; guard: LoginAttemptGuard }
+  | { type: 'CREDENTIALS_UNLOCKED' }
   | { type: 'UPDATE_KEEPALIVE_ALARM' }
   | { type: 'OPEN_OPTIONS' };
 
